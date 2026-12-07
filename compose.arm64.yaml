@@ -1,0 +1,9 @@
+services:
+  postgres:
+    platform: linux/arm64
+  redis:
+    platform: linux/arm64
+  kafka:
+    platform: linux/arm64
+  nacos:
+    platform: linux/arm64

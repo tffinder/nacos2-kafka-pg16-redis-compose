@@ -1,0 +1,66 @@
+name: Validate Compose
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: ${{ matrix.arch }} startup and smoke test
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      COMPOSE_PROJECT_NAME: compose-ci-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell syntax
+        run: |
+          bash -n scripts/init-env.sh
+          bash -n scripts/smoke-test.sh
+      - name: Generate temporary credentials
+        run: |
+          bash scripts/init-env.sh
+          while IFS='=' read -r key value; do
+            case "$key" in
+              POSTGRES_PASSWORD|REDIS_PASSWORD|NACOS_AUTH_TOKEN|NACOS_AUTH_IDENTITY_KEY|NACOS_AUTH_IDENTITY_VALUE)
+                echo "::add-mask::$value"
+                ;;
+            esac
+          done < .env
+      - name: Refuse to overwrite existing credentials
+        run: |
+          before="$(sha256sum .env)"
+          if bash scripts/init-env.sh; then
+            echo "Generator unexpectedly overwrote .env" >&2
+            exit 1
+          fi
+          test "$before" = "$(sha256sum .env)"
+      - name: Validate configuration and service operations
+        run: bash scripts/smoke-test.sh "${{ matrix.arch }}"
+      - name: Show service diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml ps -a
+          docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml logs --no-color --tail=100
+      - name: Clean up disposable CI resources
+        if: always()
+        run: docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml down -v --remove-orphans
