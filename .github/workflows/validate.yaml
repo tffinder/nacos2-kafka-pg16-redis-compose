@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   smoke:
-    name: ${{ matrix.arch }} startup and smoke test
+    name: ${{ matrix.arch }} ${{ matrix.network }} startup and smoke test
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -24,20 +24,26 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-24.04
+            network: bridge
           - arch: arm64
             runner: ubuntu-24.04-arm
+            network: bridge
+          - arch: amd64
+            runner: ubuntu-24.04
+            network: host
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            network: host
     env:
-      COMPOSE_PROJECT_NAME: compose-ci-${{ matrix.arch }}
+      COMPOSE_PROJECT_NAME: compose-ci-${{ matrix.arch }}-${{ matrix.network }}
+      COMPOSE_FILE: compose.yaml:compose.${{ matrix.arch }}.yaml${{ matrix.network == 'host' && ':compose.kafka-host.yaml' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Check shell syntax
         run: |
-          bash -n scripts/init-env.sh
-          bash -n scripts/smoke-test.sh
-          bash -n scripts/export-images.sh
-          bash -n scripts/load-images.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
       - name: Generate temporary credentials
         run: |
           bash scripts/init-env.sh
@@ -56,13 +62,19 @@ jobs:
             exit 1
           fi
           test "$before" = "$(sha256sum .env)"
+      - name: Configure a bridge client for the host listener
+        if: matrix.network == 'host'
+        run: |
+          gateway="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          test -n "$gateway"
+          printf 'BIND_ADDRESS=0.0.0.0\nKAFKA_EXTERNAL_HOST=%s\nKAFKA_TEST_CLIENT_NETWORK=bridge\n' "$gateway" >> "$GITHUB_ENV"
       - name: Validate configuration and service operations
-        run: bash scripts/smoke-test.sh "${{ matrix.arch }}"
+        run: bash scripts/smoke-test.sh "${{ matrix.arch }}" "${{ matrix.network }}"
       - name: Show service diagnostics on failure
         if: failure()
         run: |
-          docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml ps -a
-          docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml logs --no-color --tail=100
+          docker compose ps -a
+          docker compose logs --no-color --tail=100
       - name: Clean up disposable CI resources
         if: always()
-        run: docker compose -f compose.yaml -f compose.${{ matrix.arch }}.yaml down -v --remove-orphans
+        run: docker compose down -v --remove-orphans

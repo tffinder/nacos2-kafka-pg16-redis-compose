@@ -56,12 +56,12 @@ done
 docker image inspect "${images[@]}" > "$bundle_dir/images.json"
 
 # Explicit allowlist: never copy .env, credentials, data volumes or local helpers.
-cp -- compose.yaml "compose.${arch}.yaml" env.sample README.md LICENSE "$bundle_dir/"
+cp -- compose.yaml "compose.${arch}.yaml" compose.kafka-host.yaml env.sample README.md LICENSE "$bundle_dir/"
 cp -- scripts/init-env.sh scripts/smoke-test.sh scripts/load-images.sh "$bundle_dir/scripts/"
 (
   cd "$bundle_dir"
   sha256sum ARCH images.tsv images.json compose.yaml "compose.${arch}.yaml" \
-    env.sample README.md LICENSE scripts/*.sh images/*.tar > SHA256SUMS
+    compose.kafka-host.yaml env.sample README.md LICENSE scripts/*.sh images/*.tar > SHA256SUMS
 )
 tar -czf "$archive.part" -C "$output_dir" "$package"
 mv -- "$archive.part" "$archive"

@@ -83,6 +83,46 @@ bash scripts/export-images.sh arm64
 
 输出在 `dist/`，脚本拒绝覆盖已有同名输出。导出不需要初始化 `.env`。也可在仓库 Actions 的 **Export offline images** 中选择架构手动运行：原生 runner 会导出镜像、从归档重新导入、验证离线启动和四个服务功能，通过后自动创建公开 Release。每次导出的确切镜像 ID 和 RepoDigests 保存在包内 `images.json` 中。
 
+## Kafka 使用 host 网络（Linux）
+
+单机 Linux 上可以让 Kafka 共享宿主机网络。需要 Docker Compose **v2.24.4 或更新版本**；将 `compose.kafka-host.yaml` 放在最后，ARM64 启动命令为：
+
+```bash
+docker compose -f compose.yaml -f compose.arm64.yaml -f compose.kafka-host.yaml \
+  up -d --wait --wait-timeout 300
+```
+
+x86_64 将 `compose.arm64.yaml` 换成 `compose.amd64.yaml`。此选项适用于原生 Linux Docker Engine；其他三个服务继续使用 bridge 网络。所有后续 `ps`、`logs`、`down` 等命令也应带上这三个 `-f` 参数。
+
+host 模式会清除 Kafka 原来的端口映射和 bridge 网络设置，监听端口就是宿主机真实端口：
+
+| 用途 | 监听 / 连接地址 |
+| --- | --- |
+| 本机内部 broker | `127.0.0.1:9092` |
+| 本机 KRaft controller | `127.0.0.1:9093` |
+| 应用客户端 | `${KAFKA_EXTERNAL_HOST}:${KAFKA_EXTERNAL_PORT}`，默认 `127.0.0.1:9094` |
+
+9092、9093 只监听宿主机回环地址。客户端端口直接监听 `${BIND_ADDRESS}:${KAFKA_EXTERNAL_PORT}`；改端口时不再经过 Docker NAT。请先确保这些端口未被其他程序占用。
+
+局域网客户端示例：在已有 `.env` 中修改以下值，将示例 IP 换成服务器真实地址，再运行上面的启动命令：
+
+```dotenv
+BIND_ADDRESS=0.0.0.0
+KAFKA_EXTERNAL_HOST=192.168.1.100
+KAFKA_EXTERNAL_PORT=9094
+```
+
+`KAFKA_EXTERNAL_HOST` 是 Kafka 返回给客户端的地址，必须能从客户端访问，不能填 `0.0.0.0`。此时其他 bridge 容器也使用 `192.168.1.100:9094`，host 模式下不再提供 `kafka:9092` 这个容器 DNS 地址；容器自己的 `127.0.0.1` 也不指向宿主机。`BIND_ADDRESS` 还控制其他三个服务的端口绑定，请按需放行内网防火墙。
+
+已有 ARM64 离线包中的四个镜像可以直接复用，无需重新下载。早期离线包未包含此覆盖文件时，单独下载 [compose.kafka-host.yaml](https://github.com/tffinder/nacos2-kafka-pg16-redis-compose/blob/main/compose.kafka-host.yaml) 到解压后的部署目录；先导入镜像，已有 `.env` 则保留，随后离线启动：
+
+```bash
+docker compose -f compose.yaml -f compose.arm64.yaml -f compose.kafka-host.yaml \
+  up -d --pull never --wait --wait-timeout 300
+```
+
+从 bridge 切换到 host 时，Compose 会重建 Kafka 容器，保留原命名卷；切换期间 Kafka 会短暂中断。其他客户端同步改用上述可达的外部地址。
+
 ## Nacos 首次设置管理员
 
 控制台地址：<http://127.0.0.1:8848/nacos>。
@@ -130,7 +170,7 @@ ARM64 使用相同命令，只需替换覆盖文件名。数据保存在 Docker 
 
 ## 配置与适用范围
 
-- `compose.yaml` 是公共配置，`compose.arm64.yaml` / `compose.amd64.yaml` 仅指定平台。
+- `compose.yaml` 是公共配置，`compose.arm64.yaml` / `compose.amd64.yaml` 仅指定平台；`compose.kafka-host.yaml` 可追加启用 Kafka host 网络。
 - `env.sample` 是无密码的配置样板，也可复制为 `.env` 后手动补齐；Nacos token 需由至少 32 字节随机数据进行 Base64 编码。
 - `.env` 应保密并另行备份；初始化脚本在支持 Unix 权限的文件系统上设置权限为 `600`。
 - Kafka 使用明文监听器与单副本。默认模板面向受信任的本机或内网，不能直接作为公网生产集群使用。
@@ -139,13 +179,14 @@ ARM64 使用相同命令，只需替换覆盖文件名。数据保存在 Docker 
 
 ## 自动校验
 
-GitHub Actions 在原生 AMD64 和 ARM64 Linux runner 上分别启动四个服务，检查健康状态，并验证 PostgreSQL 查询、Redis 读写、Kafka 消息收发及 Nacos 管理员初始化和登录。测试生成的密码仅供临时 runner 使用。
+GitHub Actions 在原生 AMD64 和 ARM64 Linux runner 上分别验证 bridge 和 Kafka host 两种模式，共四个任务。每个任务检查四项服务健康状态、PostgreSQL 查询、Redis 读写、Kafka 消息收发及 Nacos 管理员初始化和登录；host 任务额外从独立 bridge 容器连接宿主机 Kafka 外部监听器，验证返回的宣告地址和消息收发。测试生成的密码仅供临时 runner 使用。
 
 本机也可在新建的测试实例上执行以下命令（已有管理员的 Nacos 不应重复执行首次初始化测试）：
 
 ```bash
 bash scripts/smoke-test.sh amd64
 # 或 bash scripts/smoke-test.sh arm64
+# Kafka host 模式：bash scripts/smoke-test.sh arm64 host
 ```
 
 测试脚本会启动服务并创建测试记录和测试 topic，不会自动删除数据卷。CI 仅在独立临时 runner 的收尾阶段清理其测试数据。
