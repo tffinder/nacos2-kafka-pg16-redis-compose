@@ -65,7 +65,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="offline-${ARCH}-${GITHUB_RUN_ID}"
+          tag="offline-${ARCH}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           notes="$RUNNER_TEMP/offline-release-notes.md"
           cat > "$notes" <<EOF
           Linux ${ARCH} offline Docker image bundle for Nacos 2.5.4, Kafka 3.9.2, PostgreSQL 16 and Redis 7.4.
