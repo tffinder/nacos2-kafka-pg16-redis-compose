@@ -53,6 +53,36 @@ docker compose -f compose.yaml -f compose.amd64.yaml ps
 docker compose -f compose.yaml -f compose.amd64.yaml logs -f nacos
 ```
 
+## 离线镜像包（ARM64 / AMD64）
+
+需要真正的 Docker 镜像文件时，请到 [Releases](https://github.com/tffinder/nacos2-kafka-pg16-redis-compose/releases) 下载对应架构的 `stack-linux-arm64-offline.tar.gz` 或 `stack-linux-amd64-offline.tar.gz`，以及同一发布中的 `SHA256SUMS-arm64.txt` / `SHA256SUMS-amd64.txt`。以发布页面实际提供的架构为准。
+
+镜像包包含四个服务的 `docker save` 镜像文件、Compose 配置、导入脚本、镜像架构和 ID 元数据、校验文件；不包含密码、`.env` 或业务数据。**只有 Compose YAML 文件不等于已经下载了镜像。**
+
+把下载的文件拷到已有 Docker 和 Compose 的 ARM64 主机，在同一目录执行：
+
+```bash
+sha256sum -c SHA256SUMS-arm64.txt
+tar -xzf stack-linux-arm64-offline.tar.gz
+cd stack-linux-arm64
+bash scripts/load-images.sh
+bash scripts/init-env.sh
+docker compose -f compose.yaml -f compose.arm64.yaml up -d --pull never --wait --wait-timeout 300
+```
+
+`load-images.sh` 会先检查主机架构和文件 SHA-256，再导入四个镜像并核对镜像架构、ID。`--pull never` 保证启动时只用已经导入的本地镜像。x86_64 使用相同流程，把上述 `arm64` 换为 `amd64`。
+
+镜像包里不包含 Docker Engine、Compose、Bash 或 OpenSSL；目标主机须先安装这些工具。Nacos 首次管理员初始化仍按下文说明操作。
+
+需要自行重新导出时，在可联网、安装 Docker 的主机上执行：
+
+```bash
+bash scripts/export-images.sh arm64
+# 或 bash scripts/export-images.sh amd64
+```
+
+输出在 `dist/`，脚本拒绝覆盖已有同名输出。导出不需要初始化 `.env`。也可在仓库 Actions 的 **Export offline images** 中选择架构手动运行：原生 runner 会导出镜像、从归档重新导入、验证离线启动和四个服务功能，通过后自动创建公开 Release。每次导出的确切镜像 ID 和 RepoDigests 保存在包内 `images.json` 中。
+
 ## Nacos 首次设置管理员
 
 控制台地址：<http://127.0.0.1:8848/nacos>。

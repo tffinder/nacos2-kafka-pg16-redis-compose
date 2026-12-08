@@ -1,0 +1,104 @@
+name: Export offline images
+
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Target image architecture
+        required: true
+        default: arm64
+        type: choice
+        options:
+          - arm64
+          - amd64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-images-${{ inputs.architecture }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package and verify linux/${{ inputs.architecture }}
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      ARCH: ${{ inputs.architecture }}
+      COMPOSE_PROJECT_NAME: offline-package-check
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell scripts
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Pull and export native images
+        run: bash scripts/export-images.sh "$ARCH"
+      - name: Extract and verify the distributable archive
+        run: |
+          (cd dist && sha256sum --check "SHA256SUMS-${ARCH}.txt")
+          mkdir unpacked
+          tar -xzf "dist/stack-linux-${ARCH}-offline.tar.gz" -C unpacked
+          (cd "unpacked/stack-linux-${ARCH}" && sha256sum --check SHA256SUMS)
+          test ! -e "unpacked/stack-linux-${ARCH}/.env"
+      - name: Reload images and test native offline deployment
+        working-directory: unpacked/stack-linux-${{ inputs.architecture }}
+        run: |
+          mapfile -t images < <(cut -f2 images.tsv)
+          docker image rm "${images[@]}"
+          bash scripts/load-images.sh
+          bash scripts/init-env.sh
+          while IFS='=' read -r key value; do
+            case "$key" in
+              POSTGRES_PASSWORD|REDIS_PASSWORD|NACOS_AUTH_TOKEN|NACOS_AUTH_IDENTITY_KEY|NACOS_AUTH_IDENTITY_VALUE)
+                echo "::add-mask::$value"
+                ;;
+            esac
+          done < .env
+          docker compose -f compose.yaml -f "compose.${ARCH}.yaml" up -d --pull never --wait --wait-timeout 300
+          bash scripts/smoke-test.sh "$ARCH"
+      - name: Publish verified image bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="offline-${ARCH}-${GITHUB_RUN_ID}"
+          notes="$RUNNER_TEMP/offline-release-notes.md"
+          cat > "$notes" <<EOF
+          Linux ${ARCH} offline Docker image bundle for Nacos 2.5.4, Kafka 3.9.2, PostgreSQL 16 and Redis 7.4.
+
+          Contains all four Docker images, architecture metadata, checksums, Compose files and import scripts. No passwords, .env files or application data are included.
+
+          Validated on a native ${ARCH} runner: archive checksums, Docker load, image architecture and identity, startup with --pull never, PostgreSQL query, Redis read/write, Kafka message round trip and Nacos login.
+
+          Download both release assets into the same directory, then run:
+
+              sha256sum -c SHA256SUMS-${ARCH}.txt
+              tar -xzf stack-linux-${ARCH}-offline.tar.gz
+              cd stack-linux-${ARCH}
+              bash scripts/load-images.sh
+              bash scripts/init-env.sh
+              docker compose -f compose.yaml -f compose.${ARCH}.yaml up -d --pull never --wait --wait-timeout 300
+
+          Source commit: ${GITHUB_SHA}
+          EOF
+          gh release create "$tag" "dist/stack-linux-${ARCH}-offline.tar.gz" "dist/SHA256SUMS-${ARCH}.txt" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Linux ${ARCH} offline Docker images" --notes-file "$notes"
+          printf 'Release: https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPOSITORY" "$tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Show diagnostics on failure
+        if: failure()
+        run: |
+          test -f "unpacked/stack-linux-${ARCH}/.env" || exit 0
+          cd "unpacked/stack-linux-${ARCH}"
+          docker compose -f compose.yaml -f "compose.${ARCH}.yaml" ps -a
+          docker compose -f compose.yaml -f "compose.${ARCH}.yaml" logs --no-color --tail=80
+      - name: Clean up disposable test resources
+        if: always()
+        run: |
+          test -f "unpacked/stack-linux-${ARCH}/.env" || exit 0
+          cd "unpacked/stack-linux-${ARCH}"
+          docker compose -f compose.yaml -f "compose.${ARCH}.yaml" down -v --remove-orphans

@@ -36,6 +36,8 @@ jobs:
         run: |
           bash -n scripts/init-env.sh
           bash -n scripts/smoke-test.sh
+          bash -n scripts/export-images.sh
+          bash -n scripts/load-images.sh
       - name: Generate temporary credentials
         run: |
           bash scripts/init-env.sh

@@ -3,3 +3,7 @@
 .credentials*
 *.log
 .validation/
+dist/
+unpacked/
+*.tar
+*.tar.gz
